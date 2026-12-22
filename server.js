@@ -28,16 +28,16 @@ const bcrypt = require('bcryptjs');
 app.post('/api/debug-login', async (req, res) => {
   const { username, password } = req.body;
   console.log("Debug attempt received:", username);
-  
+
   const user = await User.findOne({ where: { username } });
   if (!user) return res.json({ message: "❌ User not found in DB", userFound: false });
 
   const valid = await bcrypt.compare(password, user.password_hash);
-  res.json({ 
-    userFound: true, 
-    role: user.role, 
+  res.json({
+    userFound: true,
+    role: user.role,
     passwordMatches: valid,
-    activeStatus: user.is_active
+    activeStatus: user.is_active,
   });
 });
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
@@ -64,14 +64,17 @@ app.use('/uploads', (req, res, next) => {
 // Routes
 app.use('/api/categories', require('./routes/categoryRoutes'));
 app.use('/api/ads', require('./routes/adRoutes'));
-app.use('/api', require('./routes'));
 app.use('/api/users', require('./routes/userRoutes'));
-app.use('/api/ads', require('./routes/adRoutes'));
 app.use('/api/markets', require('./routes/marketRoutes'));
 app.use('/api/loyalty', require('./routes/loyaltyRoutes'));
 app.use('/api/search', require('./routes/searchRoutes'));
 app.use('/api/notifications', require('./routes/notificationRoutes'));
 
+// ✅ NEW — traders: profile, products, orders, nearby, location
+app.use('/api/traders', require('./routes/traderRoutes'));
+
+// Generic /api router — LAST, so it can't shadow the specific prefixes above
+app.use('/api', require('./routes'));
 
 app.get('/', (req, res) => res.send('Umucuruzi API is running'));
 
