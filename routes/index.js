@@ -21,7 +21,7 @@ router.use('/notifications', auth, require('./notificationRoutes'));
 
 // Trader routes
 router.use('/trader', auth, role('trader'), require('./traderRoutes'));
-
+router.use('/traders', require('./routes/publicTraderRoutes'));
 // Promo codes (trader)
 router.use('/promo', auth, role('trader'), require('./promoRoutes'));
 
