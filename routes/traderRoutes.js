@@ -1,9 +1,11 @@
+// routes/traderRoutes.js
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const upload = require('../middleware/upload');
 const {
   getProfile, updateProfile,
+  updateMyLocation,
   createProduct, getProducts, updateProduct, deleteProduct, getProductById,
   getPriceTable, addPriceTableItem, updatePriceTableItem, deletePriceTableItem,
   getOrders, getTraderOrders, getCustomerOrders,
@@ -14,6 +16,9 @@ const {
 // Profile
 router.get('/profile', getProfile);
 router.put('/profile', updateProfile);
+
+// Trader location — push current coordinates (used by the nearby feature)
+router.post('/me/location', updateMyLocation);
 
 // Dashboard + QR
 router.get('/dashboard', getDashboardStats);
@@ -44,15 +49,15 @@ router.put('/pricetable/:id', updatePriceTableItem);
 router.delete('/pricetable/:id', deletePriceTableItem);
 
 // Orders — trader-side
-router.get('/orders', getOrders);              // main endpoint used by trader app
-router.get('/orders/trader', getTraderOrders); // alias if your app calls it
+router.get('/orders', getOrders);
+router.get('/orders/trader', getTraderOrders);
 router.put('/orders/:id/status', updateOrderStatus);
 router.post('/orders/:id/assign-agent', assignAgent);
 
 // Customers (loyalty)
 router.get('/customers', getLoyalCustomers);
 
-// Public
+// Public — nearby + business categories
 router.get('/nearby', getNearbyTraders);
 router.get('/business-categories', getBusinessCategories);
 
