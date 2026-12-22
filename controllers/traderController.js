@@ -61,6 +61,51 @@ exports.updateProfile = async (req, res) => {
 };
 
 // ═══════════════════════════════════════════════════════════════════
+//  TRADER LOCATION — POST /api/traders/me/location
+// ═══════════════════════════════════════════════════════════════════
+exports.updateMyLocation = async (req, res) => {
+  try {
+    const { latitude, longitude } = req.body;
+    const lat = parseFloat(latitude);
+    const lng = parseFloat(longitude);
+
+    if (
+      isNaN(lat) || isNaN(lng) ||
+      lat < -90 || lat > 90 ||
+      lng < -180 || lng > 180
+    ) {
+      return res.status(400).json({ error: 'Invalid latitude/longitude' });
+    }
+
+    const profile = await TraderProfile.findOne({ where: { user_id: req.user.id } });
+    if (!profile) return res.status(404).json({ error: 'Trader profile not found' });
+
+    // Try to persist decimal columns; fall back to the legacy string if
+    // the migration hasn't been run yet.
+    const payload = {
+      coordinates: `${lat}, ${lng}`,
+    };
+    if ('latitude' in profile.rawAttributes) payload.latitude = lat;
+    if ('longitude' in profile.rawAttributes) payload.longitude = lng;
+    if ('location_updated_at' in profile.rawAttributes) {
+      payload.location_updated_at = new Date();
+    }
+
+    await profile.update(payload);
+
+    res.json({
+      message: 'Location updated',
+      latitude: lat,
+      longitude: lng,
+      location_updated_at: payload.location_updated_at || new Date(),
+    });
+  } catch (err) {
+    console.error('updateMyLocation error:', err);
+    res.status(500).json({ error: err.message });
+  }
+};
+
+// ═══════════════════════════════════════════════════════════════════
 //  PRODUCTS
 // ═══════════════════════════════════════════════════════════════════
 exports.createProduct = async (req, res) => {
@@ -453,93 +498,187 @@ exports.getTraderQR = async (req, res) => {
 };
 
 // ═══════════════════════════════════════════════════════════════════
-//  NEARBY TRADERS
+//  NEARBY TRADERS  — accurate, category + group aware, faceted
 // ═══════════════════════════════════════════════════════════════════
 exports.getNearbyTraders = async (req, res) => {
   try {
     const {
       lat, lng,
-      radius = 50,
+      radius = 5,
       category,
+      group,
       sort = 'distance',
-      district,
-      sector,
+      q,
+      limit = 50,
     } = req.query;
 
-    if (!lat || !lng) {
+    if (lat === undefined || lng === undefined) {
       return res.status(400).json({ error: 'lat and lng are required' });
     }
 
     const userLat = parseFloat(lat);
     const userLng = parseFloat(lng);
-    const maxRadius = parseFloat(radius);
+    if (isNaN(userLat) || isNaN(userLng)) {
+      return res.status(400).json({ error: 'lat and lng must be numbers' });
+    }
 
+    const maxRadiusKm = parseFloat(radius) || 5;
+    const maxLimit = Math.min(parseInt(limit, 10) || 50, 200);
+
+    /* ── Fetch active traders + their profile ── */
     const traders = await User.findAll({
       where: { role: 'trader', is_active: true },
       attributes: [
         'id', 'full_name', 'username', 'phone', 'email',
         'profile_image', 'description',
       ],
-      include: [{ model: TraderProfile, required: false }],
+      include: [{ model: TraderProfile, required: true }],
     });
 
-    // 1. Category filter (soft match: trims whitespace, case-insensitive)
-    let filtered = traders;
-    if (category) {
-      const catLower = String(category).toLowerCase().trim();
+    /* ── Build the group→categories map from business_categories ── */
+    const bizCats = await BusinessCategory.findAll({
+      where: { is_active: true },
+      attributes: ['name', 'group_name'],
+      raw: true,
+    });
+    const catToGroup = {};
+    bizCats.forEach((r) => {
+      if (r.name) {
+        catToGroup[String(r.name).toLowerCase().trim()] = r.group_name || 'Other';
+      }
+    });
+    const namesInGroup = (groupName) => {
+      const needle = String(groupName).toLowerCase().trim();
+      return bizCats
+        .filter((r) => String(r.group_name || '').toLowerCase().trim() === needle)
+        .map((r) => String(r.name).toLowerCase().trim());
+    };
+
+    /* ── Compute distance for each trader ── */
+    const withDistance = traders.map((u) => {
+      const plain = u.toJSON();
+      const p = plain.TraderProfile || {};
+
+      // Prefer decimal columns if the migration has been applied
+      let pLat = p.latitude != null ? Number(p.latitude) : null;
+      let pLng = p.longitude != null ? Number(p.longitude) : null;
+
+      // Fallback: parse the legacy "lat, lng" string
+      if ((pLat == null || pLng == null) && typeof p.coordinates === 'string') {
+        const [a, b] = p.coordinates.split(',').map((s) => s.trim());
+        const n1 = parseFloat(a);
+        const n2 = parseFloat(b);
+        if (!isNaN(n1) && !isNaN(n2)) {
+          pLat = n1;
+          pLng = n2;
+        }
+      }
+
+      let distanceKm = null;
+      if (pLat != null && pLng != null) {
+        distanceKm = getDistanceKm(userLat, userLng, pLat, pLng);
+      }
+
+      return {
+        ...plain,
+        latitude: pLat,
+        longitude: pLng,
+        distance: distanceKm,                                 // km (legacy field name kept)
+        distance_km: distanceKm,
+        distance_m: distanceKm != null ? Math.round(distanceKm * 1000) : null,
+        withinRadius: distanceKm != null && distanceKm <= maxRadiusKm,
+      };
+    });
+
+    /* ── Filter to within radius, then apply group / category / q ── */
+    let filtered = withDistance.filter((t) => t.withinRadius);
+
+    if (group) {
+      const allowed = namesInGroup(group);
       filtered = filtered.filter((t) => {
-        const bc = (t.TraderProfile?.business_category || '')
-          .toLowerCase()
-          .trim();
-        return bc === catLower;
+        const bc = String(t.TraderProfile?.business_category || '').toLowerCase().trim();
+        return allowed.includes(bc);
       });
     }
 
-    // 2. Compute distance for those with GPS
-    const withDistance = filtered.map((t) => {
-      const plain = t.toJSON();
-      const coords = plain.TraderProfile?.coordinates;
-      let distance = null;
-      if (coords && typeof coords === 'string') {
-        const [latStr, lngStr] = coords.split(',').map((s) => s.trim());
-        const pLat = parseFloat(latStr);
-        const pLng = parseFloat(lngStr);
-        if (!isNaN(pLat) && !isNaN(pLng)) {
-          distance = getDistanceKm(userLat, userLng, pLat, pLng);
-        }
-      }
-      return { ...plain, distance };
-    });
+    if (category) {
+      const needle = String(category).toLowerCase().trim();
+      filtered = filtered.filter((t) => {
+        const bc = String(t.TraderProfile?.business_category || '').toLowerCase().trim();
+        return bc === needle;
+      });
+    }
 
-    // 3. Mark which are within radius — DON'T exclude them anymore
-    const withFlag = withDistance.map((t) => {
-      const withinRadius =
-        t.distance !== null && t.distance <= maxRadius;
-      return { ...t, withinRadius };
-    });
+    if (q) {
+      const needle = String(q).toLowerCase().trim();
+      filtered = filtered.filter((t) => {
+        const hay = [
+          t.full_name, t.username,
+          t.TraderProfile?.shop_name,
+          t.TraderProfile?.description,
+          t.TraderProfile?.business_category,
+          t.TraderProfile?.district,
+          t.TraderProfile?.sector,
+          t.TraderProfile?.cell,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(needle);
+      });
+    }
 
-    // 4. Sort
+    /* ── Sort ── */
     if (sort === 'distance') {
-      withFlag.sort((a, b) => {
-        const da = a.distance === null ? Infinity : a.distance;
-        const db = b.distance === null ? Infinity : b.distance;
+      filtered.sort((a, b) => {
+        const da = a.distance_km == null ? Infinity : a.distance_km;
+        const db = b.distance_km == null ? Infinity : b.distance_km;
         return da - db;
       });
     } else if (sort === 'rating') {
-      withFlag.sort(
+      filtered.sort(
         (a, b) =>
           (parseFloat(b.TraderProfile?.rating_avg) || 0) -
           (parseFloat(a.TraderProfile?.rating_avg) || 0)
       );
     } else if (sort === 'name') {
-      withFlag.sort((a, b) =>
+      filtered.sort((a, b) =>
         (a.TraderProfile?.shop_name || a.full_name || '').localeCompare(
           b.TraderProfile?.shop_name || b.full_name || ''
         )
       );
     }
 
-    res.json(withFlag);
+    /* ── Facets: category counts + group counts (within radius) ── */
+    const categoryCounts = {};
+    filtered.forEach((t) => {
+      const bc = t.TraderProfile?.business_category || 'Other';
+      categoryCounts[bc] = (categoryCounts[bc] || 0) + 1;
+    });
+    const categories = Object.entries(categoryCounts)
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
+
+    const groupCounts = {};
+    filtered.forEach((t) => {
+      const bc = String(t.TraderProfile?.business_category || '').toLowerCase().trim();
+      const g = catToGroup[bc] || 'Other';
+      groupCounts[g] = (groupCounts[g] || 0) + 1;
+    });
+    const groups = Object.entries(groupCounts)
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
+
+    const sliced = filtered.slice(0, maxLimit);
+
+    res.json({
+      traders: sliced,
+      radius_km: maxRadiusKm,
+      center: { lat: userLat, lng: userLng },
+      total_in_radius: filtered.length,
+      categories,
+      groups,
+    });
   } catch (err) {
     console.error('getNearbyTraders error:', err);
     res.status(500).json({ error: err.message });
