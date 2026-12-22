@@ -20,6 +20,7 @@ app.use(cors({
 
 app.use(helmet({ crossOriginResourcePolicy: false })); // Disable cross-origin restrictions
 app.use(express.json({ limit: '50mb' }));
+
 // ... existing imports
 const { User } = require('./models'); // make sure to import your User model
 const bcrypt = require('bcryptjs');
@@ -27,10 +28,10 @@ const bcrypt = require('bcryptjs');
 // PUBLIC DEBUG ENDPOINT (No middleware protection!)
 app.post('/api/debug-login', async (req, res) => {
   const { username, password } = req.body;
-  console.log("Debug attempt received:", username);
+  console.log('Debug attempt received:', username);
 
   const user = await User.findOne({ where: { username } });
-  if (!user) return res.json({ message: "❌ User not found in DB", userFound: false });
+  if (!user) return res.json({ message: '❌ User not found in DB', userFound: false });
 
   const valid = await bcrypt.compare(password, user.password_hash);
   res.json({
@@ -40,6 +41,7 @@ app.post('/api/debug-login', async (req, res) => {
     activeStatus: user.is_active,
   });
 });
+
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use(morgan('dev'));
 
@@ -50,7 +52,6 @@ if (!fs.existsSync(uploadDir)) {
 }
 
 // Serve static files with explicit CORS headers
-// In server.js, after app.use(cors())
 app.use('/uploads', (req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -70,10 +71,8 @@ app.use('/api/loyalty', require('./routes/loyaltyRoutes'));
 app.use('/api/search', require('./routes/searchRoutes'));
 app.use('/api/notifications', require('./routes/notificationRoutes'));
 
-// ✅ NEW — traders: profile, products, orders, nearby, location
-app.use('/api/traders', require('./routes/traderRoutes'));
-
-// Generic /api router — LAST, so it can't shadow the specific prefixes above
+// NOTE: do NOT mount /api/traders or /api/trader here.
+// routes/index.js handles /traders (public) and /trader (auth+trader).
 app.use('/api', require('./routes'));
 
 app.get('/', (req, res) => res.send('Umucuruzi API is running'));
