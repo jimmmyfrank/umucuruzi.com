@@ -390,3 +390,80 @@ exports.getNearbyMarkets = async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 };
+
+// controllers/marketController.js  → append
+exports.getNearbyMarkets = async (req, res) => {
+  try {
+    const { lat, lng, radius = 5, q, limit = 50 } = req.query;
+    if (lat === undefined || lng === undefined) {
+      return res.status(400).json({ error: "lat and lng are required" });
+    }
+    const userLat = parseFloat(lat);
+    const userLng = parseFloat(lng);
+    const maxRadiusKm = parseFloat(radius) || 5;
+    const maxLimit = Math.min(parseInt(limit, 10) || 50, 200);
+
+    const markets = await Market.findAll({ where: { is_active: true } });
+
+    const toRad = (d) => (d * Math.PI) / 180;
+    const distKm = (a, b, c, d) => {
+      const R = 6371;
+      const dLat = toRad(c - a);
+      const dLon = toRad(d - b);
+      const x =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(a)) * Math.cos(toRad(c)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+    };
+
+    let out = markets
+      .map((m) => {
+        const plain = m.toJSON();
+        let mLat = null, mLng = null;
+        if (typeof plain.coordinates === "string") {
+          const [a, b] = plain.coordinates.split(",").map((s) => s.trim());
+          const n1 = parseFloat(a), n2 = parseFloat(b);
+          if (!isNaN(n1) && !isNaN(n2)) { mLat = n1; mLng = n2; }
+        }
+        const distanceKm =
+          mLat != null && mLng != null ? distKm(userLat, userLng, mLat, mLng) : null;
+        return {
+          ...plain,
+          latitude: mLat,
+          longitude: mLng,
+          distance: distanceKm,
+          distance_km: distanceKm,
+          distance_m: distanceKm != null ? Math.round(distanceKm * 1000) : null,
+          withinRadius: distanceKm != null && distanceKm <= maxRadiusKm,
+        };
+      })
+      .filter((m) => m.withinRadius);
+
+    if (q) {
+      const needle = String(q).toLowerCase().trim();
+      out = out.filter((m) =>
+        [m.name, m.description, m.district, m.sector, m.cell]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+          .includes(needle),
+      );
+    }
+
+    out.sort((a, b) => {
+      const da = a.distance_km == null ? Infinity : a.distance_km;
+      const db = b.distance_km == null ? Infinity : b.distance_km;
+      return da - db;
+    });
+
+    res.json({
+      markets: out.slice(0, maxLimit),
+      radius_km: maxRadiusKm,
+      center: { lat: userLat, lng: userLng },
+      total_in_radius: out.length,
+    });
+  } catch (err) {
+    console.error("getNearbyMarkets error:", err);
+    res.status(500).json({ error: err.message });
+  }
+};
